@@ -1,21 +1,21 @@
-# Haylou S30 Pro para Linux
+# Haylou S30 Pro for Linux
 
-Controle do fone **Haylou S30 Pro** no Linux (BlueZ), com ícone na bandeja:
-ANC / Transparência / Normal, Game Mode, Anti-vazamento e bateria.
+Control your **Haylou S30 Pro** on Linux (BlueZ) from a tray icon:
+ANC / Transparency / Normal, Game Mode, Anti-leak and battery.
 
-> Port para Linux do projeto original [revolutedigital/haylou-s30-pro-windows](https://github.com/revolutedigital/haylou-s30-pro-windows), que fez a engenharia reversa do protocolo BLE. Todos os créditos do protocolo vão para ele.
+> Linux port of [revolutedigital/haylou-s30-pro-windows](https://github.com/revolutedigital/haylou-s30-pro-windows). All credit for reverse-engineering the BLE protocol goes to the original author.
 
-## Usar o executável
+## Quick start
 
-Baixe `haylou-s30-linux` na página de [Releases](../../releases) e rode:
+Download `haylou-s30-linux` from [Releases](../../releases), then:
 
 ```bash
 chmod +x haylou-s30-linux && ./haylou-s30-linux
 ```
 
-Pareie o fone antes pelas configurações de Bluetooth. Ele pode estar conectado como áudio (A2DP).
+Pair the headphones first in your Bluetooth settings. It's fine if they're already connected as audio (A2DP).
 
-## Rodar pelo código-fonte
+## Run from source
 
 ```bash
 # Debian/Ubuntu/MX
@@ -25,30 +25,30 @@ sudo pacman -S bluez python tk
 
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python app.py            # --debug para ver GATT e pacotes TX/RX
+python app.py        # add --debug to see GATT and TX/RX packets
 ```
 
-Bandeja no GNOME: extensão *AppIndicator*. Se o ícone não aparecer, instale `python3-gi` e `gir1.2-ayatanaappindicator3-0.1` e crie o venv com `--system-site-packages`.
+Tray icon missing on GNOME? Install the *AppIndicator* extension, plus `python3-gi` and `gir1.2-ayatanaappindicator3-0.1`, and create the venv with `--system-site-packages`.
 
-Para gerar o binário: `./build.sh` (saída em `dist/haylou-s30-linux`). Ao criar uma tag `vX.Y.Z`, o GitHub Actions gera o binário e o anexa à release.
+Build the binary yourself with `./build.sh` (output: `dist/haylou-s30-linux`). Pushing a tag like `v1.0.0` builds it on GitHub Actions and attaches it to a release.
 
-## Dois MACs: Classic vs BLE
+## Two MACs: Classic vs BLE
 
-O fone tem **dois endereços**: o de áudio Classic/A2DP e o BLE usado para controle. Costumam ter o mesmo prefixo, mas são diferentes. Exemplo:
+The headphones have **two addresses**: Classic/A2DP (audio) and BLE (control). They usually share a prefix but differ:
 
-| Uso | MAC |
+| Use | MAC |
 |---|---|
-| Áudio (Classic/A2DP) | `A7:BC:8F:5B:7A:2C` |
-| Controle (BLE) | `A7:BC:8F:47:87:E1` |
+| Audio (Classic/A2DP) | `A7:BC:8F:5B:7A:2C` |
+| Control (BLE) | `A7:BC:8F:47:87:E1` |
 
-O app procura o BLE sozinho (anúncio do serviço, nome ou mesmo prefixo do fone pareado) e salva o endereço em `~/.config/haylou-linux/config.json`. Se não achar, informe o MAC BLE manualmente:
+The app finds the BLE address automatically and saves it to `~/.config/haylou-linux/config.json`. If it doesn't, set it manually:
 
 ```bash
-python app.py --mac A7:BC:8F:47:87:E1     # ou ./haylou-s30-linux --mac ...
+python app.py --mac A7:BC:8F:47:87:E1    # or ./haylou-s30-linux --mac ...
 ```
 
-Também dá para digitar na janela, no campo "MAC do fone". Para descobrir o MAC BLE, rode `--debug` ou use `bluetoothctl scan on` (e `bluetoothctl devices`) com o fone ligado e fora do case.
+You can also type it in the app window. To find it, run with `--debug` or use `bluetoothctl scan on` with the headphones on and out of the case.
 
-## Licença
+## License
 
-Veja o projeto original para os termos de licença.
+See the original project for license terms.
