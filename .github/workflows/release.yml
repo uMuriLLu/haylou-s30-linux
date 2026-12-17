@@ -1,0 +1,27 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Dependências do sistema
+        run: sudo apt-get update && sudo apt-get install -y python3-tk tk-dev
+      - name: Build
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --onefile --noconsole --name haylou-s30-linux app.py
+      - name: Publicar release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/haylou-s30-linux
