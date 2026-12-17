@@ -18,7 +18,8 @@ import re
 from typing import Callable, Optional
 
 from bleak import BleakClient, BleakScanner
-from bleak.exc import BleakDBusError, BleakError
+from bleak.backends.device import BLEDevice
+from bleak.exc import BleakDBusError, BleakDeviceNotFoundError, BleakError
 
 log = logging.getLogger("haylou")
 
@@ -181,14 +182,14 @@ async def bluez_paired_candidates() -> list[tuple[str, str]]:
 
 
 async def scan_candidates(timeout: float = 8.0, ref_ouis: tuple[str, ...] = (),
-                          exclude: tuple[str, ...] = ()) -> list[tuple[str, str]]:
+                          exclude: tuple[str, ...] = ()) -> list[tuple[BLEDevice, str]]:
     """Scan BLE (anúncios reais, não o endereço Classic).
 
     Ranking: 3 = anuncia o Service UUID cf00; 2 = nome Haylou/S30;
     1 = mesmo OUI do fone pareado (ex. A7:BC:8F) ou OUI Haylou conhecido.
     Endereços Classic (`exclude`) são ignorados.
     """
-    scored: dict[str, tuple[int, str]] = {}
+    scored: dict[str, tuple[int, str, BLEDevice]] = {}
     try:
         res = await BleakScanner.discover(timeout=timeout, return_adv=True)
     except Exception as e:  # noqa: BLE001
@@ -208,12 +209,12 @@ async def scan_candidates(timeout: float = 8.0, ref_ouis: tuple[str, ...] = (),
         elif addr.startswith(ADDR_HINTS + ref_ouis):
             score = 1
         if score:
-            scored[addr] = (score, name)
-    ranked = sorted(scored.items(), key=lambda kv: -kv[1][0])
-    return [(a, n) for a, (s, n) in ranked]
+            scored[addr] = (score, name, dev)  # guarda o BLEDevice (o BlueZ esquece após o scan)
+    ranked = sorted(scored.values(), key=lambda t: -t[0])
+    return [(dev, n) for _s, n, dev in ranked]
 
 
-async def discover(mac: Optional[str] = None) -> list[str]:
+async def discover(mac: Optional[str] = None) -> list[tuple[str, Optional[BLEDevice]]]:
     """Endereços candidatos, por prioridade:
     1. MAC manual/salvo (pode ser BLE);
     2. scan BLE (serviço cf00 > nome > mesmo OUI do fone pareado), excluindo o MAC Classic;
@@ -223,18 +224,26 @@ async def discover(mac: Optional[str] = None) -> list[str]:
     paired = await bluez_paired_candidates()
     classic = tuple(a for a, _ in paired)
     ouis = tuple({a[:8] for a in classic})
-    order: list[str] = []
+    # (endereço, BLEDevice|None). O BLEDevice vem do scan e deve ser passado ao BleakClient.
+    order: list[tuple[str, Optional[BLEDevice]]] = []
+    seen: set[str] = set()
+
+    def add(addr: str, dev: Optional[BLEDevice] = None) -> None:
+        if addr not in seen:
+            seen.add(addr)
+            order.append((addr, dev))
+
+    scanned = await scan_candidates(ref_ouis=ouis, exclude=classic)
+    by_addr = {d.address.upper(): d for d, _ in scanned}
     if mac:
-        order.append(mac.upper())
+        add(mac.upper(), by_addr.get(mac.upper()))
     for a, n in paired:
         log.info("BlueZ pareado (Classic/A2DP): %s (%s)", a, n)
-    for a, n in await scan_candidates(ref_ouis=ouis, exclude=classic):
-        log.info("Scan BLE: %s (%s)", a, n)
-        if a not in order:
-            order.append(a)
+    for d, n in scanned:
+        log.info("Scan BLE: %s (%s)", d.address, n)
+        add(d.address.upper(), d)
     for a in classic:
-        if a not in order:
-            order.append(a)
+        add(a)
     return order
 
 
@@ -338,19 +347,40 @@ class HaylouLink:
             if self.connected and self._has_control():
                 return True
             self.on_status("Procurando fone...", "warn")
-            for addr in await discover(self.mac):
-                if await self._try(addr):
+            for addr, dev in await discover(self.mac):
+                if await self._try(addr, dev):
                     return True
             self.on_status("Fone não encontrado. Defina o MAC manualmente.", "error")
             return False
 
-    async def _try(self, addr: str) -> bool:
-        log.info("Conectando em %s ...", addr)
-        client = BleakClient(addr, timeout=10.0)
+    async def _open(self, addr: str, dev: Optional[BLEDevice]) -> Optional[BleakClient]:
+        """Conecta preferindo o BLEDevice do scan; se o BlueZ não conhecer o
+        endereço (DeviceNotFound), refaz um scan direcionado e usa o BLEDevice."""
+        client = BleakClient(dev or addr, timeout=10.0)
         try:
             await client.connect()
+            return client
+        except BleakDeviceNotFoundError:
+            log.info("%s fora do cache do BlueZ; scan direcionado (8s)...", addr)
         except (BleakError, asyncio.TimeoutError, OSError) as e:
             log.warning("Conexão a %s falhou: %s", addr, explain_error(e))
+            return None
+        found = await BleakScanner.find_device_by_address(addr, timeout=8.0)
+        if found is None:
+            log.warning("%s não encontrado no scan direcionado.", addr)
+            return None
+        client = BleakClient(found, timeout=10.0)
+        try:
+            await client.connect()
+            return client
+        except (BleakError, asyncio.TimeoutError, OSError) as e:
+            log.warning("Conexão a %s falhou: %s", addr, explain_error(e))
+            return None
+
+    async def _try(self, addr: str, dev: Optional[BLEDevice] = None) -> bool:
+        log.info("Conectando em %s ...", addr)
+        client = await self._open(addr, dev)
+        if client is None:
             return False
         self.client = client
         if self.debug:
