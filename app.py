@@ -224,8 +224,16 @@ class App:
             it("Normal", lambda *_: self.set_anc_ts(P.ANC_NORMAL)),
             it("Game Mode", lambda *_: self.ui(self._toggle_game), checked=lambda _i: self.state["game"]),
             it("Reconectar", lambda *_: self.ui(self.reconnect)),
-            it("Sair", lambda *_: self.ui(self.quit_app)),
+            it("Sair", lambda *_: self._tray_quit()),
         )
+
+    def _tray_quit(self):
+        # roda na thread do tray: pede o encerramento limpo à thread do Tk e,
+        # se a UI estiver travada, garante o fim do processo (libera o lock)
+        self.ui(self.quit_app)
+        t = threading.Timer(5.0, lambda: os._exit(0))
+        t.daemon = True
+        t.start()
 
     def set_anc_ts(self, m):
         self.ui(self.set_anc, m)
