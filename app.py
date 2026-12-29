@@ -6,7 +6,10 @@ import argparse
 import asyncio
 import json
 import logging
+import fcntl
 import os
+import queue
+import sys
 import threading
 import tkinter as tk
 from tkinter import ttk
@@ -16,7 +19,24 @@ from PIL import Image, ImageDraw
 import protocol as P
 
 CONFIG = os.path.join(os.path.expanduser("~/.config"), "haylou-linux", "config.json")
+LOCK_PATH = "/tmp/haylou-s30-linux.lock"
+_lock_fd = None
 COLORS = {P.ANC_ANC: "#FF3B5C", P.ANC_TRANSPARENCY: "#3B82F6", P.ANC_NORMAL: "#64748B"}
+
+
+def acquire_lock() -> bool:
+    """Lock exclusivo (flock). False se outra instância já está rodando."""
+    global _lock_fd
+    try:
+        _lock_fd = open(LOCK_PATH, "a+")
+        fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_fd.seek(0)
+        _lock_fd.truncate()
+        _lock_fd.write(str(os.getpid()))
+        _lock_fd.flush()
+        return True
+    except OSError:
+        return False
 
 
 def load_cfg() -> dict:
@@ -49,6 +69,8 @@ class App:
     def __init__(self, mac: str | None, debug: bool):
         self.cfg = load_cfg()
         self.debug = debug
+        self._quitting = False
+        self._uiq: queue.Queue = queue.Queue()
         self.state = {"mode": P.ANC_NORMAL, "batt": None, "game": False, "leak": False}
         mac = mac or self.cfg.get("mac")
 
@@ -59,8 +81,10 @@ class App:
         self.root = tk.Tk()
         self.root.title("Haylou S30 Pro")
         self.root.geometry("340x380")
-        self.root.protocol("WM_DELETE_WINDOW", self.root.withdraw)  # fechar = esconder na bandeja
         self._build_ui(mac or "")
+        # X encerra de verdade; minimizar para bandeja é opcional ("close_to_tray": true no config)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.after(50, self._drain_ui)
 
         self.link = P.HaylouLink(
             mac=mac, debug=debug,
@@ -77,10 +101,32 @@ class App:
 
     # ── infra ──
     def ui(self, fn, *a):
+        # thread-safe: enfileira; a thread principal do Tk consome em _drain_ui
+        self._uiq.put((fn, a))
+
+    def _drain_ui(self):
         try:
-            self.root.after(0, lambda: fn(*a))
-        except RuntimeError:
+            while True:
+                fn, a = self._uiq.get_nowait()
+                try:
+                    fn(*a)
+                except Exception:  # noqa: BLE001
+                    logging.getLogger("haylou").exception("erro na UI")
+        except queue.Empty:
             pass
+        if not self._quitting:
+            self.root.after(50, self._drain_ui)
+
+    def _on_close(self):
+        if self.cfg.get("close_to_tray") and self.tray:
+            self.root.withdraw()
+        else:
+            self.quit_app()
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
 
     def submit(self, coro):
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
@@ -170,13 +216,13 @@ class App:
         import pystray
         it = pystray.MenuItem
         return pystray.Menu(
-            it("Abrir janela", lambda *_: self.ui(self.root.deiconify), default=True),
+            it("Abrir", lambda *_: self.ui(self.show_window), default=True),
             it("ANC", lambda *_: self.set_anc_ts(P.ANC_ANC)),
             it("Transparência", lambda *_: self.set_anc_ts(P.ANC_TRANSPARENCY)),
             it("Normal", lambda *_: self.set_anc_ts(P.ANC_NORMAL)),
             it("Game Mode", lambda *_: self.ui(self._toggle_game), checked=lambda _i: self.state["game"]),
             it("Reconectar", lambda *_: self.ui(self.reconnect)),
-            it("Sair", lambda *_: self.ui(self.quit)),
+            it("Sair", lambda *_: self.ui(self.quit_app)),
         )
 
     def set_anc_ts(self, m):
@@ -191,7 +237,7 @@ class App:
         try:
             import pystray
             icon = pystray.Icon("haylou", make_icon(self.state["mode"], None), "Haylou S30 Pro", self._menu())
-            icon.run_detached()
+            threading.Thread(target=icon.run, daemon=True, name="tray").start()
             return icon
         except Exception as e:  # noqa: BLE001
             logging.getLogger("haylou").warning(
@@ -207,14 +253,29 @@ class App:
             except Exception:  # noqa: BLE001
                 pass
 
-    def quit(self):
+    def quit_app(self):
+        if self._quitting:
+            return
+        self._quitting = True
         try:
             asyncio.run_coroutine_threadsafe(self.link.disconnect(), self.loop).result(3)
         except Exception:  # noqa: BLE001
             pass
+        try:
+            self.loop.call_soon_threadsafe(self.loop.stop)
+        except Exception:  # noqa: BLE001
+            pass
         if self.tray:
-            self.tray.stop()
-        self.root.destroy()
+            try:
+                self.tray.visible = False
+                self.tray.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.root.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        os._exit(0)
 
     def run(self):
         self.root.mainloop()
@@ -236,6 +297,10 @@ def main():
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not args.debug:
         logging.getLogger("bleak").setLevel(logging.WARNING)
+    if not acquire_lock():
+        if args.debug:
+            print("haylou-s30-linux já está em execução; encerrando.", file=sys.stderr)
+        sys.exit(0)
     App(args.mac, args.debug).run()
 
 
