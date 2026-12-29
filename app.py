@@ -11,6 +11,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk
 
@@ -70,6 +71,7 @@ class App:
         self.cfg = load_cfg()
         self.debug = debug
         self._quitting = False
+        self._game_set_at = 0.0
         self._uiq: queue.Queue = queue.Queue()
         self.state = {"mode": P.ANC_NORMAL, "batt": None, "game": False, "leak": False}
         mac = mac or self.cfg.get("mac")
@@ -91,7 +93,7 @@ class App:
             on_status=lambda t, l: self.ui(self._set_status, t, l),
             on_battery=lambda v: self.ui(self._on_state, "batt", v),
             on_anc=lambda v: self.ui(self._on_state, "mode", v),
-            on_game=lambda v: self.ui(self._on_state, "game", v),
+            on_game=lambda v: self.ui(self._on_game_report, v),
             on_leak=lambda v: self.ui(self._on_state, "leak", v),
             on_device=self._on_device,
         )
@@ -167,7 +169,7 @@ class App:
         self.game_var = tk.BooleanVar()
         self.leak_var = tk.BooleanVar()
         ttk.Checkbutton(f, text="Game Mode", variable=self.game_var,
-                        command=lambda: self.submit(self.link.set_game(self.game_var.get()))).pack(anchor="w")
+                        command=lambda: self.set_game(self.game_var.get())).pack(anchor="w")
         ttk.Checkbutton(f, text="Anti-vazamento de som", variable=self.leak_var,
                         command=lambda: self.submit(self.link.set_antileak(self.leak_var.get()))).pack(anchor="w")
 
@@ -228,10 +230,20 @@ class App:
     def set_anc_ts(self, m):
         self.ui(self.set_anc, m)
 
-    def _toggle_game(self):
-        v = not self.state["game"]
+    def set_game(self, v: bool):
+        # atualiza o estado local ANTES de enviar (evita _on_state reverter o checkbox)
+        self._game_set_at = time.monotonic()
+        self._on_state("game", bool(v))
+        self.submit(self.link.set_game(bool(v)))
+
+    def _on_game_report(self, v: bool):
+        # ignora relatório antigo do fone logo após um comando local (eco/estado stale)
+        if time.monotonic() - self._game_set_at < 3.0:
+            return
         self._on_state("game", v)
-        self.submit(self.link.set_game(v))
+
+    def _toggle_game(self):
+        self.set_game(not self.state["game"])
 
     def _start_tray(self):
         try:
